@@ -2,6 +2,8 @@ import base64
 import hashlib
 import io
 import json
+import cv2
+import numpy as np
 from pathlib import Path
 from typing import Any
 
@@ -89,3 +91,22 @@ def make_qr_base64_png(data_str: str) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+
+def decode_qr_from_image_bytes(image_bytes: bytes) -> str | None:
+    """Try to read a QR code string from image bytes. Returns None if not found."""
+    arr = np.frombuffer(image_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+
+    detector = cv2.QRCodeDetector()
+    data, _, _ = detector.detectAndDecode(img)
+    if data:
+        return data
+
+    # Fallback: try grayscale if color detection didn't immediately decode
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    data_gray, _, _ = detector.detectAndDecode(gray)
+    return data_gray or None

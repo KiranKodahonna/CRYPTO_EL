@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 from app.crypto_utils import (
+    decode_qr_from_image_bytes,
     load_or_create_keypair,
     make_qr_base64_png,
     sha256_bytes,
@@ -84,6 +85,11 @@ def on_startup() -> None:
     init_db()
 
 
+@app.get("/")
+def root() -> dict[str, str]:
+    return {"service": "Document Authentication & Tampering Detection API", "docs": "/docs"}
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -130,10 +136,18 @@ async def verify_document(
     actual_hash = sha256_bytes(raw_bytes)
     crypto_status = "NO_CRYPTO_PROOF"
     payload_data: dict[str, Any] | None = None
+    proof_source: str | None = "manual_json" if signed_bundle_json else None
+    effective_bundle_json = signed_bundle_json
 
-    if signed_bundle_json:
+    if not effective_bundle_json:
+        qr_text = decode_qr_from_image_bytes(raw_bytes)
+        if qr_text:
+            effective_bundle_json = qr_text
+            proof_source = "qr_code"
+
+    if effective_bundle_json:
         try:
-            bundle = json.loads(signed_bundle_json)
+            bundle = json.loads(effective_bundle_json)
             payload_data = bundle["payload"]
             sig = bundle["signature"]
             sig_valid = verify_payload(PUBLIC_KEY, payload_data, sig)
@@ -160,6 +174,7 @@ async def verify_document(
         final_verdict = "PENDING_AI_AND_OCR_REVIEW"
 
     details = {
+        "proof_source": proof_source,
         "payload": payload_data,
         "ocr_flags": ocr_flags,
         "ai_heatmap_path": None,
@@ -178,6 +193,7 @@ async def verify_document(
         "filename": file.filename,
         "file_sha256": actual_hash,
         "crypto_status": crypto_status,
+        "proof_source": proof_source,
         "ai_tamper_score": ai_tamper_score,
         "ocr_flags": ocr_flags,
         "final_verdict": final_verdict,
