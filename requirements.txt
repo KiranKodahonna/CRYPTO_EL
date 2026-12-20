@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+python-multipart
+cryptography
+qrcode[pil]
+opencv-python
+numpy
+pyyaml
+ultralytics
+streamlit
+requests

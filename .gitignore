@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+backend/keys/*.pem
+backend/data/*.db
+backend/data/heatmaps/
+backend/data/qr_test/*.png
+runs/
+tampering_ml/runs/
+*.pt
+*.cache
+.DS_Store
+Thumbs.db
+.vscode/
