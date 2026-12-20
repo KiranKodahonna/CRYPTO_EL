@@ -199,7 +199,6 @@ async def verify_document(
         "final_verdict": final_verdict,
     }
 
-
 @app.get("/logs")
 def get_logs(limit: int = 20) -> list[dict[str, Any]]:
     with sqlite3.connect(DB_PATH) as conn:
