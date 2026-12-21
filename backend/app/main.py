@@ -1,11 +1,17 @@
 import datetime
 import json
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+BASE_DIR = Path(__file__).resolve().parent.parent          # .../CRYPTO_EL/backend
+PROJECT_ROOT = BASE_DIR.parent                            # .../CRYPTO_EL
 
+for p in (str(PROJECT_ROOT), str(BASE_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 from app.crypto_utils import (
     decode_qr_from_image_bytes,
     load_or_create_keypair,
@@ -15,9 +21,18 @@ from app.crypto_utils import (
     verify_payload,
 )
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent          # .../CRYPTO_EL/backend
+PROJECT_ROOT = BASE_DIR.parent                            # .../CRYPTO_EL
 KEYS_DIR = BASE_DIR / "keys"
 DB_PATH = BASE_DIR / "data" / "audit.db"
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+try:
+    from tampering_ml.predict import predict_tampering
+except Exception:
+    predict_tampering = None  # type: ignore[assignment]
 
 KEYS_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -162,22 +177,40 @@ async def verify_document(
         except (json.JSONDecodeError, KeyError, TypeError):
             crypto_status = "MALFORMED_PROOF"
 
-    # Placeholder hooks for Member 2 (AI tampering score) & Member 3 (OCR/layout checks)
     ai_tamper_score: float | None = None
+    ai_heatmap_path: str | None = None
+    ai_boxes: list[dict[str, Any]] = []
+    ai_error: str | None = None
     ocr_flags: list[str] = []
 
     if crypto_status == "CRYPTO_VALID":
         final_verdict = "VERIFIED_AUTHENTIC"
-    elif crypto_status in ("INVALID_SIGNATURE", "HASH_MISMATCH"):
-        final_verdict = "TAMPERED_OR_MISMATCH"
     else:
-        final_verdict = "PENDING_AI_AND_OCR_REVIEW"
+        if predict_tampering is not None:
+            try:
+                ai_result = predict_tampering(raw_bytes)
+                ai_tamper_score = ai_result.get("ai_tamper_score")
+                ai_heatmap_path = ai_result.get("heatmap_path")
+                ai_boxes = ai_result.get("boxes") or []
+            except Exception as exc:
+                ai_error = str(exc)
+        else:
+            ai_error = "tampering_ml.predict unavailable"
+
+        if crypto_status in ("INVALID_SIGNATURE", "HASH_MISMATCH"):
+            final_verdict = "TAMPERED_OR_MISMATCH"
+        elif ai_tamper_score is not None and ai_tamper_score >= 0.5:
+            final_verdict = "SUSPICIOUS_TAMPERING_DETECTED"
+        else:
+            final_verdict = "PENDING_AI_AND_OCR_REVIEW"
 
     details = {
         "proof_source": proof_source,
         "payload": payload_data,
         "ocr_flags": ocr_flags,
-        "ai_heatmap_path": None,
+        "ai_heatmap_path": ai_heatmap_path,
+        "ai_boxes": ai_boxes,
+        "ai_error": ai_error,
     }
     log_id = log_verification(
         filename=file.filename or "uploaded_file",
@@ -188,6 +221,21 @@ async def verify_document(
         details=details,
     )
 
+    if ai_heatmap_path:
+        src = Path(ai_heatmap_path)
+        if src.exists():
+            dst = src.parent / f"verify_{log_id}{src.suffix}"
+            if src != dst:
+                src.replace(dst)
+                ai_heatmap_path = str(dst)
+                details["ai_heatmap_path"] = ai_heatmap_path
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.execute(
+                        "UPDATE verification_logs SET details_json = ? WHERE id = ?",
+                        (json.dumps(details), log_id),
+                    )
+                    conn.commit()
+
     return {
         "log_id": log_id,
         "filename": file.filename,
@@ -195,9 +243,12 @@ async def verify_document(
         "crypto_status": crypto_status,
         "proof_source": proof_source,
         "ai_tamper_score": ai_tamper_score,
+        "ai_heatmap_path": ai_heatmap_path,
+        "ai_boxes": ai_boxes,
         "ocr_flags": ocr_flags,
         "final_verdict": final_verdict,
     }
+
 
 @app.get("/logs")
 def get_logs(limit: int = 20) -> list[dict[str, Any]]:
