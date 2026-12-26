@@ -48,17 +48,17 @@ def parse_bundle(text: str) -> dict[str, Any] | None:
         return None
 
 
-def make_qr_bgr(data_str: str, target_size_px: int = 280) -> np.ndarray:
+def make_qr_bgr(data_str: str, target_size_px: int = 180) -> np.ndarray:
     """Render a crisp QR code with uniform integer module widths and ISO quiet zone."""
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_L,
         box_size=1,
-        border=4,
+        border=2,
     )
     qr.add_data(data_str)
     qr.make(fit=True)
-    modules = qr.modules_count + 8  # includes 4-module quiet zone on each side
+    modules = qr.modules_count + 4  # includes 2-module quiet zone on each side
     if target_size_px > 0:
         box_size = max(2, target_size_px // modules)
     else:
@@ -83,10 +83,10 @@ def default_qr_box_norm(
     img_w: int,
     img_h: int,
     margin_frac: float = 0.02,
-    size_frac: float = 0.34,
+    size_frac: float = 0.23,
 ) -> tuple[float, float, float, float]:
     """Compute a consistent bottom-right square QR slot in normalized (x, y, w, h) coords."""
-    qr_px = max(260, int(round(min(img_w, img_h) * size_frac)))
+    qr_px = max(220, int(round(min(img_w, img_h) * size_frac)))
     # Ensure QR doesn't exceed image bounds on small images
     qr_px = min(qr_px, int(min(img_w, img_h) * 0.45))
     margin_x = max(8, int(round(img_w * margin_frac)))
@@ -157,6 +157,7 @@ def decode_qr_with_bbox(
             (gray, 1.0, 0),
             (cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC), 0.5, 0),
             (cv2.resize(gray, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_NEAREST), 1.0 / 3.0, 0),
+            (cv2.resize(gray, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC), 0.25, 0),
         ]
         _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         candidates.append((otsu, 1.0, 0))

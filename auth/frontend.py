@@ -35,6 +35,7 @@ from auth import (  # noqa: E402
 )
 from auth.demo_cli import make_demo_docx, make_demo_pdf, make_demo_png  # noqa: E402
 from auth.doc_io import decode_image_bytes, detect_doc_type, pdf_page1_to_bgr  # noqa: E402
+from tampering_ml.bridge import run_yolo_handoff  # noqa: E402
 
 DEMO_DIR = AUTH_DIR / "demo_output"
 KEYS_DIR = DEMO_DIR / "keys"
@@ -126,6 +127,23 @@ def _render_auth_details(res, raw_bytes: bytes, filename: str) -> None:
     d = auth_result_to_dict(res)
     _render_verdict_banner(d["verdict"])
 
+    st.subheader("Signed Student Summary")
+    if d["crypto_status"] == "SIGNATURE_VALID" and d["student"]:
+        s1, s2, s3 = st.columns(3)
+        s1.metric("Student Name", d["student"].get("name") or "Not provided")
+        s2.metric("USN", d["student"].get("usn") or "Not provided")
+        s3.metric("Marks Obtained", d["student"].get("marks_obtained") or "Not provided")
+        if d["student_status"] == "MISMATCH":
+            st.warning("One or more entered Student details do not match the signed bundle.")
+        elif d["student_status"] == "MATCH":
+            st.success("Entered Student details match the signed bundle.")
+        elif d["student_status"] == "MISSING_IN_SIGNED_BUNDLE":
+            st.warning("Expected Student details were provided, but the signed bundle does not contain them.")
+    elif d["crypto_status"] == "SIGNATURE_VALID":
+        st.info("No signed Student details are present in this bundle.")
+    else:
+        st.warning("Student details are unverified: the Ed25519 signature is invalid or missing.")
+
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Signature", d["crypto_status"])
     c2.metric("Content", d["content_status"])
@@ -159,6 +177,15 @@ def _render_auth_details(res, raw_bytes: bytes, filename: str) -> None:
 
     if d["tampered_text_indices"]:
         st.error(f"Modified DOCX paragraph/table indices: `{d['tampered_text_indices']}`")
+
+    if d["ai_handoff_recommended"]:
+        ai_res = run_yolo_handoff(raw_bytes, d, log_id=d.get("doc_id") or "ui")
+        if ai_res["ai_tamper_score"] is not None:
+            st.metric("AI Tamper Score (YOLOv8n)", f"{ai_res['ai_tamper_score']:.4f}")
+        if ai_res["ai_heatmap_path"] and Path(ai_res["ai_heatmap_path"]).exists():
+            st.image(ai_res["ai_heatmap_path"], caption="YOLOv8n Forensic Overlay", use_container_width=True)
+        if ai_res["ai_error"]:
+            st.caption(f"YOLO handoff note: {ai_res['ai_error']}")
 
     with st.expander("Full JSON Result (for backend / YOLOv8n integration)"):
         st.json(d)
@@ -211,6 +238,10 @@ def main() -> None:
         doc_id = c1.text_input("Document ID", value=default_id)
         issuer = c2.text_input("Issuer Name", value="University Registrar")
         ttl_days = c3.number_input("Validity (days)", min_value=1, max_value=3650, value=365)
+        s1, s2, s3 = st.columns(3)
+        student_name = s1.text_input("Student Name", value="", placeholder="Optional")
+        usn = s2.text_input("USN", value="", placeholder="Optional")
+        marks_obtained = s3.text_input("Marks Obtained", value="", placeholder="e.g. 540/600")
 
         if up_issue is not None and st.button("Authenticate & Generate QR + Watermark", type="primary"):
             raw = up_issue.getvalue()
@@ -224,6 +255,9 @@ def main() -> None:
                     issuer=issuer.strip() or "Demo Issuer",
                     ttl_seconds=int(ttl_days) * 86400,
                     ledger=ledger,
+                    student_name=student_name.strip() or None,
+                    usn=usn.strip() or None,
+                    marks_obtained=marks_obtained.strip() or None,
                 )
 
             st.success(f"Authenticated **{issued.output_filename}** in **{issued.elapsed_ms:.1f} ms**")
@@ -270,6 +304,10 @@ def main() -> None:
             type=["png", "jpg", "jpeg", "webp", "bmp", "pdf", "docx"],
             key="verify_upload",
         )
+        ev1, ev2, ev3 = st.columns(3)
+        expected_name = ev1.text_input("Expected Student Name", value="", placeholder="Optional")
+        expected_usn = ev2.text_input("Expected USN", value="", placeholder="Optional")
+        expected_marks = ev3.text_input("Expected Marks Obtained", value="", placeholder="Optional")
         if up_verify is not None and st.button("Verify Authenticity", type="primary"):
             raw = up_verify.getvalue()
             ledger = _get_ledger() if (use_ledger and LEDGER_PATH.exists()) else None
@@ -279,6 +317,9 @@ def main() -> None:
                     filename=up_verify.name,
                     public_key=kp.public_key,
                     ledger=ledger,
+                    expected_student_name=expected_name.strip() or None,
+                    expected_usn=expected_usn.strip() or None,
+                    expected_marks_obtained=expected_marks.strip() or None,
                 )
             _render_auth_details(res, raw, up_verify.name)
 

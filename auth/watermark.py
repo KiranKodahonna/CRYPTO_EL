@@ -13,15 +13,12 @@ WATERMARK_DOMAIN = b"CRYPTO_EL_DCT_WM_V2"
 DEFAULT_STRENGTH = 18.0
 DEFAULT_MAX_COPIES = 25  # odd number for clean majority voting
 DEFAULT_BER_THRESHOLD = 0.15  # allow up to 15% bit error under heavy compression
-
-
 def quantize_qr_box(
     qr_box_norm: tuple[float, float, float, float],
     steps: int = 50,
 ) -> tuple[int, int, int, int]:
     """Quantize normalized QR bbox so minor rounding/rescaling keeps same commitment."""
     return tuple(int(round(v * steps)) for v in qr_box_norm)  # type: ignore[return-value]
-
 
 def compute_covert_commitment_bits(
     doc_id: str,

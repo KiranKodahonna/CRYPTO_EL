@@ -3,9 +3,12 @@ uvicorn
 python-multipart
 cryptography
 qrcode[pil]
+PyMuPDF
+python-docx
 opencv-python
 numpy
 pyyaml
 ultralytics
 streamlit
 requests
+pytest

@@ -190,3 +190,40 @@ def test_docx_authentic_and_paragraph_tamper() -> None:
     assert res_tamp.verdict == "TAMPERED_LOCALIZED", auth_result_to_dict(res_tamp)
     assert 2 in res_tamp.tampered_text_indices
     assert res_tamp.ai_handoff_recommended is True
+
+
+def test_signed_student_metadata_and_expected_mismatch() -> None:
+    kp = generate_keypair()
+    issued = issue_document(
+        _make_sample_certificate_png(),
+        "marks_card.png",
+        "CERT-MARKS-001",
+        kp,
+        student_name="Anantha Rao",
+        usn="1MS24CS001",
+        marks_obtained="540/600",
+    )
+
+    res_match = verify_document(
+        issued.authenticated_bytes,
+        issued.output_filename,
+        kp.public_key,
+        expected_student_name="Anantha Rao",
+        expected_usn="1MS24CS001",
+        expected_marks_obtained="540/600",
+    )
+    assert res_match.student == {
+        "name": "Anantha Rao",
+        "usn": "1MS24CS001",
+        "marks_obtained": "540/600",
+    }
+    assert res_match.student_status == "MATCH"
+
+    res_mismatch = verify_document(
+        issued.authenticated_bytes,
+        issued.output_filename,
+        kp.public_key,
+        expected_usn="1MS24CS999",
+    )
+    assert res_mismatch.student_status == "MISMATCH"
+    assert res_mismatch.details["student_mismatches"]["usn"] is True

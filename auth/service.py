@@ -81,6 +81,8 @@ class AuthResult:
     content_status: str
     watermark_status: str
     lifecycle_status: str
+    student: dict[str, str] | None = None
+    student_status: str = "NOT_PRESENT"
     tampered_blocks: list[dict[str, Any]] = field(default_factory=list)
     tampered_text_indices: list[int] = field(default_factory=list)
     ai_handoff_recommended: bool = False
@@ -94,6 +96,58 @@ def auth_result_to_dict(res: AuthResult) -> dict[str, Any]:
 
 def _now_unix() -> int:
     return int(time.time())
+
+
+def _normalize_student_metadata(
+    student_name: str | None = None,
+    usn: str | None = None,
+    marks_obtained: str | float | int | None = None,
+) -> dict[str, str]:
+    name = str(student_name).strip() if student_name is not None else ""
+    normalized_usn = str(usn).strip() if usn is not None else ""
+    if marks_obtained is None:
+        marks = ""
+    elif isinstance(marks_obtained, str):
+        marks = marks_obtained.strip()
+    else:
+        marks = str(marks_obtained).strip()
+    return {
+        "name": name,
+        "usn": normalized_usn,
+        "marks_obtained": marks,
+    }
+
+
+def _student_from_payload(payload: dict[str, Any]) -> dict[str, str] | None:
+    student = payload.get("student")
+    if not isinstance(student, dict):
+        return None
+    return _normalize_student_metadata(
+        student_name=student.get("name"),
+        usn=student.get("usn"),
+        marks_obtained=student.get("marks_obtained"),
+    )
+
+
+def _compare_student_metadata(
+    signed_student: dict[str, str] | None,
+    expected_name: str | None,
+    expected_usn: str | None,
+    expected_marks: str | float | int | None,
+) -> tuple[str, dict[str, bool]]:
+    expected = _normalize_student_metadata(expected_name, expected_usn, expected_marks)
+    has_expected = any(expected.values())
+    if not has_expected:
+        return ("SIGNED" if signed_student else "NOT_PRESENT"), {}
+    if signed_student is None:
+        return "MISSING_IN_SIGNED_BUNDLE", {}
+    mismatches = {
+        key: bool(expected[key]) and expected[key] != signed_student[key]
+        for key in ("name", "usn", "marks_obtained")
+    }
+    if any(mismatches.values()):
+        return "MISMATCH", mismatches
+    return "MATCH", mismatches
 
 
 def _qr_bbox_close(
@@ -155,12 +209,17 @@ def issue_document(
     wm_strength: float = DEFAULT_STRENGTH,
     wm_max_copies: int = DEFAULT_MAX_COPIES,
     ledger: HashChainedLedger | None = None,
+    student_name: str | None = None,
+    usn: str | None = None,
+    marks_obtained: str | float | int | None = None,
 ) -> IssueResult:
     """Authenticate an Image, PDF, or DOCX using Ed25519 + Dual-Hash + Covert DCT."""
     t0 = time.perf_counter()
     doc_type = detect_doc_type(filename, raw_bytes)
     now = _now_unix()
     exp = now + ttl_seconds if ttl_seconds > 0 else 0
+    student = _normalize_student_metadata(student_name, usn, marks_obtained)
+    has_student_metadata = any(student.values())
 
     watermark_info: dict[str, Any] = {}
     if doc_type in ("image", "pdf"):
@@ -215,6 +274,8 @@ def issue_document(
         }
         if extra_text_hash:
             payload["tx"] = extra_text_hash
+        if has_student_metadata:
+            payload["student"] = student
 
         bundle = build_signed_bundle(keypair.private_key, payload)
         bundle_json = serialize_bundle(bundle)
@@ -251,6 +312,8 @@ def issue_document(
             "ch": pack_block_hashes_b64(chunk_hashes),
             "cc": len(chunks),
         }
+        if has_student_metadata:
+            payload["student"] = student
         bundle = build_signed_bundle(keypair.private_key, payload)
         bundle_json = serialize_bundle(bundle)
         qr_bgr = make_qr_bgr(bundle_json, target_size_px=DOCX_QR_PIXEL_SIZE)
@@ -269,6 +332,7 @@ def issue_document(
                 "key_id": keypair.key_id,
                 "merkle_root": m_root,
                 "output_blake2b": output_hard_hash,
+                "student": student if has_student_metadata else None,
             },
         )
 
@@ -303,6 +367,9 @@ def verify_document(
     wm_max_copies: int = DEFAULT_MAX_COPIES,
     ledger: HashChainedLedger | None = None,
     check_expiry: bool = True,
+    expected_student_name: str | None = None,
+    expected_usn: str | None = None,
+    expected_marks_obtained: str | float | int | None = None,
 ) -> AuthResult:
     """Verify an Image, PDF, or DOCX offline using cryptography + DCT watermark."""
     t0 = time.perf_counter()
@@ -318,6 +385,9 @@ def verify_document(
             wm_max_copies=wm_max_copies,
             ledger=ledger,
             check_expiry=check_expiry,
+            expected_student_name=expected_student_name,
+            expected_usn=expected_usn,
+            expected_marks_obtained=expected_marks_obtained,
         )
     else:
         result = _verify_docx(
@@ -325,6 +395,9 @@ def verify_document(
             public_key=public_key,
             ledger=ledger,
             check_expiry=check_expiry,
+            expected_student_name=expected_student_name,
+            expected_usn=expected_usn,
+            expected_marks_obtained=expected_marks_obtained,
         )
 
     result.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -358,6 +431,9 @@ def _verify_visual_doc(
     wm_max_copies: int,
     ledger: HashChainedLedger | None,
     check_expiry: bool,
+    expected_student_name: str | None = None,
+    expected_usn: str | None = None,
+    expected_marks_obtained: str | float | int | None = None,
 ) -> AuthResult:
     if doc_type == "image":
         img_bgr = decode_image_bytes(raw_bytes)
@@ -412,6 +488,13 @@ def _verify_visual_doc(
         )
 
     doc_id = str(payload.get("id", ""))
+    signed_student = _student_from_payload(payload)
+    student_status, student_mismatches = _compare_student_metadata(
+        signed_student,
+        expected_student_name,
+        expected_usn,
+        expected_marks_obtained,
+    )
     grid_size = int(payload.get("gs", DEFAULT_GRID_SIZE))
     m_root_ref = str(payload.get("mr", ""))
     qb_list = payload.get("qb")
@@ -511,6 +594,8 @@ def _verify_visual_doc(
         content_status=content_status,
         watermark_status=wm_status,
         lifecycle_status=lifecycle_status,
+        student=signed_student,
+        student_status=student_status,
         tampered_blocks=grid_cmp["tampered_blocks"],
         ai_handoff_recommended=ai_handoff,
         details={
@@ -523,6 +608,8 @@ def _verify_visual_doc(
             "qr_bbox_ok": bbox_ok,
             "grid_comparison": grid_cmp,
             "extra_pages_ok": extra_pages_ok,
+            "student_status": student_status,
+            "student_mismatches": student_mismatches,
         },
     )
 
@@ -532,6 +619,9 @@ def _verify_docx(
     public_key: ed25519.Ed25519PublicKey,
     ledger: HashChainedLedger | None,
     check_expiry: bool,
+    expected_student_name: str | None = None,
+    expected_usn: str | None = None,
+    expected_marks_obtained: str | float | int | None = None,
 ) -> AuthResult:
     meta_bundle_text, qr_img = docx_extract_embedded_qr_and_meta(raw_bytes)
     qr_text = None
@@ -583,6 +673,13 @@ def _verify_docx(
         )
 
     doc_id = str(payload.get("id", ""))
+    signed_student = _student_from_payload(payload)
+    student_status, student_mismatches = _compare_student_metadata(
+        signed_student,
+        expected_student_name,
+        expected_usn,
+        expected_marks_obtained,
+    )
     lifecycle_status = _check_lifecycle(payload, ledger, check_expiry)
 
     # Cross-check QR vs metadata if both exist
@@ -627,6 +724,8 @@ def _verify_docx(
         content_status=content_status,
         watermark_status="QR_META_MATCH" if qr_meta_ok else "QR_META_MISMATCH",
         lifecycle_status=lifecycle_status,
+        student=signed_student,
+        student_status=student_status,
         tampered_text_indices=tampered_indices,
         ai_handoff_recommended=ai_handoff,
         details={
@@ -635,5 +734,7 @@ def _verify_docx(
             "key_id": payload.get("kid"),
             "expected_chunk_count": payload.get("cc"),
             "actual_chunk_count": len(chunks),
+            "student_status": student_status,
+            "student_mismatches": student_mismatches,
         },
     )
