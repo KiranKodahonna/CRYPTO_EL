@@ -1,0 +1,11 @@
+# Python 3.10 or newer
+streamlit>=1.41,<2
+opencv-python>=4.8
+numpy>=1.24
+PyMuPDF>=1.24.3
+python-docx>=1.1
+cryptography>=41
+qrcode[pil]>=7.4
+
+# For running the tests
+pytest>=7
