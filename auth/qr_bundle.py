@@ -49,7 +49,7 @@ def parse_bundle(text: str) -> dict[str, Any] | None:
 
 
 def make_qr_bgr(data_str: str, target_size_px: int = 180) -> np.ndarray:
-    """Render a crisp QR code with uniform integer module widths and ISO quiet zone."""
+    """Render a crisp QR code with a compact 2-module quiet zone."""
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_L,
@@ -67,15 +67,12 @@ def make_qr_bgr(data_str: str, target_size_px: int = 180) -> np.ndarray:
     pil_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
     arr = np.array(pil_img)
     bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-    if target_size_px > 0 and bgr.shape[0] < target_size_px:
-        # Center inside a crisp white square so every QR module stays an exact integer width
-        canvas = np.full((target_size_px, target_size_px, 3), 255, dtype=np.uint8)
-        dy = (target_size_px - bgr.shape[0]) // 2
-        dx = (target_size_px - bgr.shape[1]) // 2
-        canvas[dy : dy + bgr.shape[0], dx : dx + bgr.shape[1]] = bgr
-        return canvas
-    if target_size_px > 0 and bgr.shape[0] > target_size_px:
-        bgr = cv2.resize(bgr, (target_size_px, target_size_px), interpolation=cv2.INTER_AREA)
+    if target_size_px > 0 and bgr.shape[:2] != (target_size_px, target_size_px):
+        bgr = cv2.resize(
+            bgr,
+            (target_size_px, target_size_px),
+            interpolation=cv2.INTER_NEAREST,
+        )
     return bgr
 
 
@@ -161,7 +158,7 @@ def decode_qr_with_bbox(
         ]
         _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         candidates.append((otsu, 1.0, 0))
-        pad = 24
+        pad = 10
         padded = cv2.copyMakeBorder(otsu, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
         candidates.append((padded, 1.0, pad))
 

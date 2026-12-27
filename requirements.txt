@@ -12,3 +12,4 @@ ultralytics
 streamlit
 requests
 pytest
+pytesseract

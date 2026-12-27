@@ -35,6 +35,7 @@ from auth import (  # noqa: E402
 )
 from auth.demo_cli import make_demo_docx, make_demo_pdf, make_demo_png  # noqa: E402
 from auth.doc_io import decode_image_bytes, detect_doc_type, pdf_page1_to_bgr  # noqa: E402
+from auth.ocr_autofill import extract_marks_card_fields  # noqa: E402
 from tampering_ml.bridge import run_yolo_handoff  # noqa: E402
 
 DEMO_DIR = AUTH_DIR / "demo_output"
@@ -233,15 +234,77 @@ def main() -> None:
             type=["png", "jpg", "jpeg", "webp", "bmp", "pdf", "docx"],
             key="issue_upload",
         )
+
+        if "ocr_issuer" not in st.session_state:
+            st.session_state["ocr_issuer"] = "University Registrar"
+        if "ocr_student_name" not in st.session_state:
+            st.session_state["ocr_student_name"] = ""
+        if "ocr_usn" not in st.session_state:
+            st.session_state["ocr_usn"] = ""
+        if "ocr_marks_obtained" not in st.session_state:
+            st.session_state["ocr_marks_obtained"] = ""
+
+        if up_issue is not None:
+            if st.button("Auto-fill details with OCR (review before signing)", type="secondary"):
+                with st.spinner("Reading draft text from the uploaded marks card..."):
+                    ocr_fields = extract_marks_card_fields(up_issue.getvalue(), up_issue.name)
+                st.session_state["ocr_issuer"] = ocr_fields["issuer"] or st.session_state["ocr_issuer"]
+                st.session_state["ocr_student_name"] = ocr_fields["student_name"]
+                st.session_state["ocr_usn"] = ocr_fields["usn"]
+                st.session_state["ocr_marks_obtained"] = ocr_fields["marks_obtained"]
+                st.session_state["ocr_raw_text"] = ocr_fields["raw_text"]
+                st.session_state["issue_issuer"] = st.session_state["ocr_issuer"]
+                st.session_state["issue_student_name"] = st.session_state["ocr_student_name"]
+                st.session_state["issue_usn"] = st.session_state["ocr_usn"]
+                st.session_state["issue_marks_obtained"] = st.session_state["ocr_marks_obtained"]
+                if not ocr_fields["raw_text"]:
+                    st.warning("OCR found no readable text. Install or configure Tesseract, then try again.")
+                elif not any(
+                    (
+                        ocr_fields["issuer"],
+                        ocr_fields["student_name"],
+                        ocr_fields["usn"],
+                        ocr_fields["marks_obtained"],
+                    )
+                ):
+                    st.warning("OCR read text, but no fields matched its draft heuristics. Review the extracted text.")
+                else:
+                    st.success("Draft fields extracted. Review them before signing.")
+            st.caption(
+                "OCR is draft autofill only. Review every field manually; the Ed25519 signature is the actual proof."
+            )
+            if st.session_state.get("ocr_raw_text"):
+                with st.expander("OCR extracted text"):
+                    st.text(st.session_state["ocr_raw_text"][:3000])
+
         c1, c2, c3 = st.columns(3)
         default_id = f"CERT-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
         doc_id = c1.text_input("Document ID", value=default_id)
-        issuer = c2.text_input("Issuer Name", value="University Registrar")
+        issuer = c2.text_input(
+            "Issuer Name",
+            value=st.session_state["ocr_issuer"],
+            key="issue_issuer",
+        )
         ttl_days = c3.number_input("Validity (days)", min_value=1, max_value=3650, value=365)
         s1, s2, s3 = st.columns(3)
-        student_name = s1.text_input("Student Name", value="", placeholder="Optional")
-        usn = s2.text_input("USN", value="", placeholder="Optional")
-        marks_obtained = s3.text_input("Marks Obtained", value="", placeholder="e.g. 540/600")
+        student_name = s1.text_input(
+            "Student Name",
+            value=st.session_state["ocr_student_name"],
+            placeholder="Optional",
+            key="issue_student_name",
+        )
+        usn = s2.text_input(
+            "USN",
+            value=st.session_state["ocr_usn"],
+            placeholder="Optional",
+            key="issue_usn",
+        )
+        marks_obtained = s3.text_input(
+            "Marks Obtained",
+            value=st.session_state["ocr_marks_obtained"],
+            placeholder="e.g. 540/600",
+            key="issue_marks_obtained",
+        )
 
         if up_issue is not None and st.button("Authenticate & Generate QR + Watermark", type="primary"):
             raw = up_issue.getvalue()
